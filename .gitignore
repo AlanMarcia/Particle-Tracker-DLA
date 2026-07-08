@@ -1,0 +1,7 @@
+proton_tracker
+*.o
+output*.csv
+Grafici/
+__pycache__/
+*.pyc
+Campo.txt
