@@ -50,27 +50,33 @@ static constexpr double PI        = 3.14159265358979323846;
 // ------------------------------ Parametri utente -----------------------------
 struct Params {
     // --- Campo elettromagnetico ---
+    int    n = 3;           // ordine armonico spaziale usato nel sincronismo
     double lambda0_um   = 10.0;   // *** DA IMPOSTARE ***: lunghezza d'onda del driver [um].
                                     // Per un DLA a protoni la condizione di sincronismo e'
                                     // Periodo_struttura = beta_proton * lambda0. Con beta << 1
                                     // (protoni non ultra-relativistici) spesso servono driver
                                     // THz/lontano-infrarosso (decine-centinaia di um), non
                                     // il vicino-IR tipico dei DLA per elettroni.
+    double field_scale  = 5.0e9;   // *** CALIBRAZIONE ***: il campo esportato da CST e' normalizzato
+                                    // all'eccitazione di riferimento (qui: 1 V/m). Il campo reale del
+                                    // tuo laser e' 5 GV/m -> fattore = 5e9 / 1 = 5e9.
+                                    // Se cambi la sorgente/potenza in CST, ricalcola questo fattore
+                                    // come E_reale_target / E_riferimento_usato_in_CST.
     bool   use_plus_jwt = true;    // true: E(t)=Re*cos(wt)-Im*sin(wt); false: Re*cos(wt)+Im*sin(wt)
     double field_phase0_rad = 0.0; // fase globale addizionale del campo a t=0
 
     // --- Geometria/periodicita' della struttura ---
     double period_um = 0.0;        // 0 -> usa automaticamente l'estensione in z della griglia letta
-    int    n_periods = 100;         // numero di celle da concatenare lungo z
+    int    n_periods = 150;         // numero di celle da concatenare lungo z
     double cell_phase_advance_rad = 0.0; // sfasamento tra celle successive (0 = standing wave/eigenmode)
 
     // --- Bunch di protoni ---
-    int    n_particles   = 2000;
+    int    n_particles   = 500;
     double KE0_MeV        = 0.1;   // energia cinetica iniziale
-    double dKE_rms_MeV    = 0.02;  // sparpagliamento energia (rms)
-    double sigma_x_um     = 0.05;  // sigma trasversale x
-    double sigma_y_um     = 0.05;  // sigma trasversale y
-    double bunch_len_fs   = 1.0;   // lunghezza bunch (rms, fs) -> spread di fase iniziale
+    double dKE_rms_MeV    = 0.0;  // sparpagliamento energia (rms)
+    double sigma_x_um     = 0.01;  // sigma trasversale x
+    double sigma_y_um     = 0.01;  // sigma trasversale y
+    double bunch_len_fs   = 2.0;   // lunghezza bunch (rms, fs) -> spread di fase iniziale
     double z_start_um     = 0.0;   // posizione iniziale (relativa all'inizio della prima cella)
 
     // --- Aperture / perdita particelle ---
@@ -78,9 +84,9 @@ struct Params {
     double aperture_y_um = 0.0;    // 0 -> usa meta' larghezza griglia
 
     // --- Integrazione ---
-    int steps_per_cycle = 400;     // passi RK4 per ciclo ottico/THz
+    int steps_per_cycle = 1000;     // passi RK4 per ciclo ottico/THz
 
-    unsigned int seed = 12345;
+    unsigned int seed = 1245;
 };
 
 // ------------------------------- Griglia di campo -----------------------------
@@ -240,6 +246,7 @@ bool fieldAt(const FieldGrid &g, const Params &P, double x_m,double y_m,double z
     } else {
         Ex = exr*cw + exi*sw;  Ey = eyr*cw + eyi*sw;  Ez = ezr*cw + ezi*sw;
     }
+    Ex *= P.field_scale; Ey *= P.field_scale; Ez *= P.field_scale;
     return true;
 }
 
@@ -287,6 +294,19 @@ int main(int argc, char** argv){
     std::string fieldFile = (argc>1)? argv[1] : "Campo.txt";
     std::string outFile   = (argc>2)? argv[2] : "output.csv";
 
+    if (P.lambda0_um <= 0.0) {
+        throw std::runtime_error("lambda0_um deve essere > 0");
+    }
+    if (P.steps_per_cycle <= 0) {
+        throw std::runtime_error("steps_per_cycle deve essere > 0");
+    }
+    if (P.field_scale <= 0.0) {
+        throw std::runtime_error("field_scale deve essere > 0");
+    }
+    if (P.n <= 0) {
+        throw std::runtime_error("n deve essere > 0");
+    }
+
     FieldGrid g = loadField(fieldFile);
 
     double period_um = (P.period_um>0)? P.period_um : (g.zmax()-g.zmin());
@@ -295,7 +315,30 @@ int main(int argc, char** argv){
     double z_end_um = g.z0 + P.n_periods*period_um;
 
     double T_cycle = P.lambda0_um*1e-6/C_LIGHT; // periodo temporale del driver [s]
-    double dt = T_cycle/P.steps_per_cycle;
+    double dt_cycle = T_cycle/P.steps_per_cycle;
+    double KE_ref = std::max(0.001, P.KE0_MeV);
+    double gamma_ref = 1.0 + KE_ref/MC2_PROTON_MEV;
+    double beta_ref = std::sqrt(1.0 - 1.0/(gamma_ref*gamma_ref));
+    double v_ref = beta_ref*C_LIGHT;
+    double min_grid_step_um = std::min({g.dx, g.dy, g.dz, period_um});
+    double dt_space = (min_grid_step_um*1e-6) / (20.0*std::max(v_ref, 1.0));
+    double dt = std::min(dt_cycle, dt_space);
+
+    std::cerr << "Passo temporale: ciclo=" << dt_cycle << " s, spazio=" << dt_space
+              << " s, usato=" << dt << " s\n";
+    if (std::abs(dt - dt_cycle) / dt_cycle > 1e-12) {
+        std::cerr << "Nota: dt ridotto per rispettare la risoluzione spaziale della griglia\n";
+    }
+
+    double sync_period_um = static_cast<double>(P.n) * beta_ref * P.lambda0_um;
+    std::cerr << "Beta iniziale stimato = " << beta_ref
+              << ", periodo sincronismo beta*lambda = " << sync_period_um << " um\n";
+    if (period_um > 0.0) {
+        double mismatch = std::abs(period_um - sync_period_um) / period_um;
+        if (mismatch > 0.2) {
+            std::cerr << "Attenzione: il periodo della struttura differisce dal sincronismo iniziale di oltre il 20%\n";
+        }
+    }
 
     std::mt19937 rng(P.seed);
     std::normal_distribution<double> nd(0.0,1.0);

@@ -10,8 +10,6 @@ Uso:
 """
 import sys
 import os
-import matplotlib
-matplotlib.use("Agg")  # backend non interattivo: salva solo su file, non apre finestre
 import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
@@ -113,9 +111,10 @@ def main():
     fig.tight_layout()
     outpath = os.path.join(outdir, "analysis_summary.png")
     fig.savefig(outpath, dpi=150)
-    plt.close(fig)
     print(f"Grafici salvati in: {outpath}", flush=True)
-
+    print("Apertura finestra grafici (chiudi la finestra per terminare lo script)...", flush=True)
+    plt.show()
+    plt.close(fig)
 
 if __name__ == "__main__":
     main()
